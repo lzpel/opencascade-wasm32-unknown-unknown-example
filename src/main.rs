@@ -9,7 +9,7 @@
 //! `#[wasm_bindgen(start)]`, and wasm-bindgen allows only one start — which
 //! must also launch the UI here.
 
-use cadrum::{Color, DVec3, Edge, Solid};
+use cadrum::{Boolean, Color, DVec3, Edge, Solid};
 use std::f64::consts::PI;
 use std::io::Cursor;
 use wasm_bindgen::prelude::*;
@@ -30,7 +30,7 @@ fn main() {
 /// run automatically; without this the first OCCT call traps. This mirrors the
 /// body of `cadrum::wasm_start!` (which we can't use — see module docs).
 fn init_occt() {
-    cadrum::__anchor_wasi_stub();
+    cadrum::wasi_stub_anchor();
     extern "C" {
         fn __wasm_call_ctors();
     }
@@ -44,7 +44,7 @@ fn init_occt() {
 #[wasm_bindgen]
 pub fn step_to_glb(step: &[u8]) -> Result<Vec<u8>, JsValue> {
     let mut reader = Cursor::new(step);
-    let solids = Solid::read_step(&mut reader)
+    let solids = Solid::read_step(&mut reader, Default::default())
         .map_err(|e| JsValue::from_str(&format!("read_step: {e:?}")))?;
     let mesh = Solid::mesh(solids.iter(), Default::default())
         .map_err(|e| JsValue::from_str(&format!("mesh: {e:?}")))?;
@@ -80,7 +80,7 @@ fn color_faces(mut solid: Solid, color: impl Into<Color>) -> Solid {
 
 /// `chijin()` from cadrum `examples/100_chijin.rs` (file-IO stripped): a chijin
 /// hand drum — cylinder body, revolved drum heads, and 20 rainbow lacing
-/// blocks with holes, assembled with boolean ops.
+/// blocks with holes, assembled with two batched boolean ops.
 fn chijin() -> Result<Solid, cadrum::Error> {
     let cylinder = Solid::cylinder(15.0, DVec3::Y * 8.0).translate(DVec3::Y * -4.0).color("#999");
 
@@ -92,7 +92,7 @@ fn chijin() -> Result<Solid, cadrum::Error> {
         DVec3::new(0.0, 4.0, 0.0),
     ])?;
     let sheet = color_faces(Solid::revolve(&cross_section, DVec3::ZERO, DVec3::Y, 2.0 * PI)?, "#fff");
-    let sheets = [sheet.clone().mirror(DVec3::ZERO, DVec3::Y), sheet];
+    let sheets = [sheet.mirror(DVec3::ZERO, DVec3::Y), sheet];
 
     let block_proto = Solid::cube(DVec3::ZERO, DVec3::new(2.0, 1.0, 8.0))
         .translate(DVec3::new(-1.0, -0.5, -4.0))
@@ -107,11 +107,12 @@ fn chijin() -> Result<Solid, cadrum::Error> {
     let blocks: [Solid; N] = std::array::from_fn(|i| color_faces(block_proto.clone().rotate_y(-angle(i)), color(i)));
     let holes: [Solid; N] = std::array::from_fn(|i| hole_proto.clone().rotate_y(-angle(i)));
 
-    let mut result: Solid = (&cylinder + &sheets[0] + &sheets[1]).build()?;
-    for i in 0..N {
-        result = (&result - &holes[i] + &blocks[i]).build()?;
-    }
-    Ok(result)
+    // Assemble with one boolean: union the body and heads, then cut every hole;
+    // a second boolean adds all the blocks.
+    let chijin_without_blocks = (&cylinder + &sheets[0] + &sheets[1]
+        - holes.iter().map(Boolean::from).reduce(|a, b| a + b).unwrap())
+    .build()?;
+    (&chijin_without_blocks + blocks.iter().map(Boolean::from).reduce(|a, b| a + b).unwrap()).build()
 }
 
 // ── browser UI (web-sys) ────────────────────────────────────────────────────
